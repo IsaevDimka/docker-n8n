@@ -1,0 +1,113 @@
+x-shared: &shared
+  restart: always
+  image: docker.n8n.io/n8nio/n8n
+  environment:
+    - DB_TYPE=postgresdb
+    - DB_POSTGRESDB_HOST=postgres
+    - DB_POSTGRESDB_PORT=5432
+    - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
+    - DB_POSTGRESDB_USER=${POSTGRES_NON_ROOT_USER}
+    - DB_POSTGRESDB_PASSWORD=${POSTGRES_NON_ROOT_PASSWORD}
+    - GENERIC_TIMEZONE=Europe/Moscow
+    - EXECUTIONS_MODE=queue
+    - QUEUE_BULL_REDIS_HOST=redis
+    - QUEUE_HEALTH_CHECK_ACTIVE=true
+    - N8N_ENCRYPTION_KEY=${ENCRYPTION_KEY}
+    - N8N_HOST=${N8N_HOST}
+    - N8N_PORT=5678
+    - N8N_PROTOCOL=https
+    - NODE_ENV=production
+    - WEBHOOK_URL=${N8N_HOST}
+  links:
+    - postgres
+    - redis
+  volumes:
+    - ./volumes/n8n_data:/home/node/.n8n
+  depends_on:
+    - postgres
+    - redis
+
+x-go-service: &go-service
+  security_opt:
+    - seccomp:unconfined
+  cap_add:
+    - SYS_PTRACE
+
+networks:
+  default:
+    name: ${COMPOSE_PROJECT_NAME}
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 192.168.70.0/24
+          gateway: 192.168.70.1
+
+services:
+  nginx:
+    profiles:
+      - backend
+    image: nginx:mainline
+    container_name: ${COMPOSE_PROJECT_NAME}-nginx
+    restart: always
+    volumes:
+      - ./etc/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./etc/nginx/ssl/:/etc/nginx/ssl/:ro
+      - ./etc/nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./logs/nginx:/var/log/nginx:rw
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      default:
+        aliases:
+          - n8n.test
+
+  postgres:
+    profiles:
+      - backend
+    image: postgres:18.1-alpine
+    container_name: ${COMPOSE_PROJECT_NAME}-postgres
+    restart: always
+    environment:
+      - POSTGRES_USER
+      - POSTGRES_PASSWORD
+      - POSTGRES_DB
+      - POSTGRES_NON_ROOT_USER
+      - POSTGRES_NON_ROOT_PASSWORD
+    volumes:
+      - ./volumes/postgres-data:/var/lib/postgresql/data:rw
+      - ./etc/postgres/init-data.sh:/docker-entrypoint-initdb.d/init-data.sh:ro
+    ports:
+      - "5432:5432"
+
+  redis:
+    profiles:
+      - backend
+    image: redis:8.4.0-alpine
+    container_name: ${COMPOSE_PROJECT_NAME}-redis
+    restart: always
+    volumes:
+      - ./volumes/redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    
+  n8n:
+    profiles:
+      - backend
+    <<: *shared
+    container_name: ${COMPOSE_PROJECT_NAME}-n8n
+    ports:
+      - "5678:5678"
+  
+  n8n-worker:
+    profiles:
+      - daemons
+    <<: *shared
+    container_name: ${COMPOSE_PROJECT_NAME}-n8n-worker
+    command: worker
+    depends_on:
+      - n8n
